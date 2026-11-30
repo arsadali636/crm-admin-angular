@@ -28,6 +28,17 @@ import { WalletSettings } from "./pages/WalletSettings";
 import { PromoterCommissionRelease } from "./pages/PromoterCommissionRelease";
 import MyProfile from "./pages/MyProfile";
 
+// Finance Intelligence Module
+import { FinanceOverview } from "./pages/FinanceOverview";
+import { SellerCommissionReport } from "./pages/SellerCommissionReport";
+import { SellerCommissionDetail } from "./pages/SellerCommissionDetail";
+import { PromoterEarnings } from "./pages/PromoterEarnings";
+import { PromoterEarningsDetail } from "./pages/PromoterEarningsDetail";
+import { ConnectorEarnings } from "./pages/ConnectorEarnings";
+import { ConnectorEarningsDetail } from "./pages/ConnectorEarningsDetail";
+import { PlatformCommission } from "./pages/PlatformCommission";
+import { CommissionLedger } from "./pages/CommissionLedger";
+
 const App = () => (
   <Router>
     <div className="bg-gray-50 flex flex-col gap-4 min-h-screen">
@@ -236,6 +247,80 @@ const App = () => (
           element={
             <ProtectRoute>
               <PromoterCommissionRelease />
+            </ProtectRoute>
+          }
+        />
+
+        {/* ── Finance Intelligence Module ── */}
+        <Route
+          path="/finance/overview"
+          element={
+            <ProtectRoute>
+              <FinanceOverview />
+            </ProtectRoute>
+          }
+        />
+        <Route
+          path="/finance/seller-commission"
+          element={
+            <ProtectRoute>
+              <SellerCommissionReport />
+            </ProtectRoute>
+          }
+        />
+        <Route
+          path="/finance/seller-commission/:sellerId"
+          element={
+            <ProtectRoute>
+              <SellerCommissionDetail />
+            </ProtectRoute>
+          }
+        />
+        <Route
+          path="/finance/promoter-earnings"
+          element={
+            <ProtectRoute>
+              <PromoterEarnings />
+            </ProtectRoute>
+          }
+        />
+        <Route
+          path="/finance/promoter-earnings/:promoterId"
+          element={
+            <ProtectRoute>
+              <PromoterEarningsDetail />
+            </ProtectRoute>
+          }
+        />
+        <Route
+          path="/finance/connector-earnings"
+          element={
+            <ProtectRoute>
+              <ConnectorEarnings />
+            </ProtectRoute>
+          }
+        />
+        <Route
+          path="/finance/connector-earnings/:connectorId"
+          element={
+            <ProtectRoute>
+              <ConnectorEarningsDetail />
+            </ProtectRoute>
+          }
+        />
+        <Route
+          path="/finance/platform-commission"
+          element={
+            <ProtectRoute>
+              <PlatformCommission />
+            </ProtectRoute>
+          }
+        />
+        <Route
+          path="/finance/commission-ledger"
+          element={
+            <ProtectRoute>
+              <CommissionLedger />
             </ProtectRoute>
           }
         />

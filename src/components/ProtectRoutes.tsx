@@ -81,6 +81,15 @@ export const ProtectRoute = ({ children }: { children: React.ReactNode }) => {
     { path: "/wallet/analytics", label: "Wallet Analytics", icon: <FaChartBar /> },
     { path: "/wallet/settings", label: "Wallet Settings", icon: <FaSlidersH /> },
     { path: "/wallet/details", label: "Wallet Details", icon: <FaUserCircle />, hideInSidebar: true },
+
+    // Finance Intelligence Module Header
+    { isHeader: true, label: "Finance Intelligence" },
+    { path: "/finance/overview", label: "Finance Overview", icon: <FaChartBar /> },
+    { path: "/finance/seller-commission", label: "Seller Commission", icon: <FaFileInvoiceDollar /> },
+    { path: "/finance/promoter-earnings", label: "Promoter Earnings", icon: <FaCoins /> },
+    { path: "/finance/connector-earnings", label: "Connector Earnings", icon: <FaCoins /> },
+    { path: "/finance/platform-commission", label: "Platform Commission", icon: <FaChartBar /> },
+    { path: "/finance/commission-ledger", label: "Commission Ledger", icon: <FaFileInvoiceDollar /> },
   ];
 
   const handleLogout = () => {

@@ -62,20 +62,89 @@ export function CreateMasterProductModal({
     if (!isOpen) return;
 
     if (isEdit && editingProduct) {
+      const mrpRaw =
+        editingProduct.mrp !== undefined && editingProduct.mrp !== null && editingProduct.mrp !== ""
+          ? editingProduct.mrp
+          : editingProduct.categoryDetails?.mrp;
+      const descRaw =
+        editingProduct.description ||
+        editingProduct.categoryDetails?.description ||
+        "";
+      const catId =
+        editingProduct.categoryId ||
+        editingProduct.categoryDetails?.categoryId ||
+        "";
+      const prodCatId =
+        editingProduct.productCategoryId ||
+        editingProduct.categoryDetails?.productCategoryId ||
+        "";
+      const subCatId =
+        editingProduct.subCategoryId ||
+        editingProduct.categoryDetails?.subCategoryId ||
+        "";
+      const mediaList =
+        Array.isArray(editingProduct.media) && editingProduct.media.length > 0
+          ? editingProduct.media
+          : Array.isArray(editingProduct.images) && editingProduct.images.length > 0
+          ? editingProduct.images
+          : editingProduct.image
+          ? [editingProduct.image]
+          : [];
+
       reset({
         name: editingProduct.name || "",
         brand: editingProduct.brand || "",
-        categoryId: editingProduct.categoryId || "",
-        productCategoryId: editingProduct.productCategoryId || "",
-        subCategoryId: editingProduct.subCategoryId || "",
+        categoryId: catId,
+        productCategoryId: prodCatId,
+        subCategoryId: subCatId,
         skuCode: editingProduct.skuCode || "",
-        mrp: editingProduct.mrp !== undefined ? String(editingProduct.mrp) : "",
+        mrp: mrpRaw !== undefined && mrpRaw !== null ? String(mrpRaw) : "",
         size: editingProduct.size || "",
-        unit: editingProduct.unit || "",
-        images: editingProduct.media || [],
-        description: editingProduct.description || "",
+        unit: editingProduct.unit === "Gram" ? "gm" : (editingProduct.unit || ""),
+        images: mediaList,
+        description: descRaw,
       });
-      setPrimaryImage(editingProduct.media?.[0] || "");
+      setPrimaryImage(mediaList[0] || "");
+
+      // Pre-load subcategories immediately for the editing product's category
+      if (catId) {
+        httpClient
+          .get(getCompleteUrlV1("category/product-category", { categoryId: catId }))
+          .then((res) => res.json())
+          .then((data) => {
+            if (Array.isArray(data?.data)) {
+              setProductCategoryOptions(
+                data.data.map((c: any) => ({
+                  label: c.name,
+                  value: c._id,
+                }))
+              );
+            }
+          })
+          .catch((err) => console.error("Error loading sub categories:", err));
+      }
+
+      if (catId && prodCatId) {
+        httpClient
+          .get(
+            getCompleteUrlV1("category/sub-category", {
+              categoryId: catId,
+              productCategoryId: prodCatId,
+            })
+          )
+          .then((res) => res.json())
+          .then((data) => {
+            if (Array.isArray(data?.data)) {
+              setSubCategoryOptions(
+                data.data.map((c: any) => ({
+                  label: c.name,
+                  value: c._id,
+                }))
+              );
+            }
+          })
+          .catch((err) => console.error("Error loading product sub categories:", err));
+      }
     } else {
       reset(defaultValues);
       setPrimaryImage("");
@@ -105,11 +174,6 @@ export function CreateMasterProductModal({
   useEffect(() => {
     if (!isOpen || !categoryIdVal) {
       setProductCategoryOptions([]);
-      // Only clear if the selected category is different from the original category of the editing product
-      if (!isEdit || (editingProduct && editingProduct.categoryId !== categoryIdVal)) {
-        setValue("productCategoryId", "");
-        setValue("subCategoryId", "");
-      }
       return;
     }
     httpClient
@@ -123,23 +187,15 @@ export function CreateMasterProductModal({
               value: c._id,
             }))
           );
-          // Clear sub fields only if the user changed the category manually
-          if (!isEdit || (editingProduct && editingProduct.categoryId !== categoryIdVal)) {
-            setValue("productCategoryId", "");
-            setValue("subCategoryId", "");
-          }
         }
       })
       .catch((err) => console.error("Error loading sub categories:", err));
-  }, [categoryIdVal, isOpen, setValue, editingProduct, isEdit]);
+  }, [categoryIdVal, isOpen]);
 
   // Fetch Product Sub Categories (subCategoryId) when productCategoryId changes
   useEffect(() => {
     if (!isOpen || !categoryIdVal || !productCategoryIdVal) {
       setSubCategoryOptions([]);
-      if (!isEdit || (editingProduct && editingProduct.productCategoryId !== productCategoryIdVal)) {
-        setValue("subCategoryId", "");
-      }
       return;
     }
     httpClient
@@ -158,13 +214,10 @@ export function CreateMasterProductModal({
               value: c._id,
             }))
           );
-          if (!isEdit || (editingProduct && editingProduct.productCategoryId !== productCategoryIdVal)) {
-            setValue("subCategoryId", "");
-          }
         }
       })
       .catch((err) => console.error("Error loading product sub categories:", err));
-  }, [categoryIdVal, productCategoryIdVal, isOpen, setValue, editingProduct, isEdit]);
+  }, [categoryIdVal, productCategoryIdVal, isOpen]);
 
   const onSubmit = async (data: IMasterProduct) => {
     try {
@@ -177,18 +230,17 @@ export function CreateMasterProductModal({
         ? [data.images]
         : [];
       
+      const effectivePrimary = primaryImage || currentImages[0] || "";
       const reorderedMedia = [
-        primaryImage,
-        ...currentImages.filter((url) => url !== primaryImage),
+        effectivePrimary,
+        ...currentImages.filter((url) => url !== effectivePrimary),
       ].filter(Boolean);
 
       // Payload building
-      const payload = {
+      const payload: any = {
         name: data.name.trim(),
         brand: data.brand?.trim() || "",
         categoryId: data.categoryId,
-        productCategoryId: data.productCategoryId || null,
-        subCategoryId: data.subCategoryId || null,
         skuCode: data.skuCode.trim(),
         mrp: data.mrp ? Number(data.mrp) : 0,
         size: data.size?.trim() || "Standard",
@@ -197,23 +249,59 @@ export function CreateMasterProductModal({
         media: reorderedMedia,
       };
 
-      let response;
+      if (data.productCategoryId) {
+        payload.productCategoryId = data.productCategoryId;
+      }
+      if (data.subCategoryId) {
+        payload.subCategoryId = data.subCategoryId;
+      }
+
+      let response: Response;
       if (isEdit && editingProduct) {
-        // Send PUT request to update master product
-        // Support both body-based ID and URL-based ID for maximum backend compatibility
+        const targetId = editingProduct._id || editingProduct.id;
         const editPayload = {
-          id: editingProduct._id,
+          id: targetId,
+          _id: targetId,
+          masterId: targetId,
           active: editingProduct.active !== false,
           ...payload,
+          categoryDetails: {
+            ...(editingProduct.categoryDetails || {}),
+            mrp: payload.mrp,
+            description: payload.description,
+            name: payload.name,
+            brand: payload.brand,
+            size: payload.size,
+            unit: payload.unit,
+          },
         };
+
+        // Standard PUT /master
         response = await httpClient.put(
-          getCompleteUrlV1(`master`),
+          getCompleteUrlV1("master"),
           editPayload
         );
-        // Fallback: if not successful, try URL parameter based put
-        if (!response.ok) {
+
+        // Fallback 1: PUT /master/:id
+        if (!response.ok && targetId) {
           response = await httpClient.put(
-            getCompleteUrlV1(`master/${editingProduct._id}`),
+            getCompleteUrlV1(`master/${targetId}`),
+            editPayload
+          );
+        }
+
+        // Fallback 2: POST /master/:id
+        if (!response.ok && targetId) {
+          response = await httpClient.post(
+            getCompleteUrlV1(`master/${targetId}`),
+            editPayload
+          );
+        }
+
+        // Fallback 3: PATCH /master/:id
+        if (!response.ok && targetId) {
+          response = await httpClient.patch(
+            getCompleteUrlV1(`master/${targetId}`),
             editPayload
           );
         }
@@ -221,17 +309,33 @@ export function CreateMasterProductModal({
         response = await httpClient.post(getCompleteUrlV1("master"), payload);
       }
 
-      if (response.ok) {
+      const resText = await response.text();
+      let resJson: any = null;
+      try {
+        resJson = JSON.parse(resText);
+      } catch (_) {}
+
+      const isSuccess =
+        response.ok &&
+        (!resJson ||
+          (resJson.success !== false &&
+            resJson.status !== false &&
+            !resJson.error));
+
+      if (isSuccess) {
         reset(defaultValues);
         onClose();
-        setRefreshList((prev: boolean) => !prev);
+        if (typeof setRefreshList === "function") {
+          setRefreshList((prev: any) =>
+            typeof prev === "boolean" ? !prev : prev
+          );
+        }
       } else {
-        const errText = await response.text();
-        let errorMessage = `Failed to ${isEdit ? "update" : "create"} master product. Please try again.`;
-        try {
-          const errJson = JSON.parse(errText);
-          errorMessage = errJson.message || errJson.error || errorMessage;
-        } catch (_) {}
+        const errorMessage =
+          resJson?.message ||
+          resJson?.error ||
+          resJson?.data?.message ||
+          `Failed to ${isEdit ? "update" : "create"} master product. Please try again.`;
         setGeneralError(errorMessage);
       }
     } catch (err: any) {
@@ -432,6 +536,8 @@ export function CreateMasterProductModal({
                     value={field.value}
                     onChange={(val) => {
                       setValue("categoryId", val, { shouldValidate: true });
+                      setValue("productCategoryId", "");
+                      setValue("subCategoryId", "");
                     }}
                     error={fieldState.error?.message}
                   />
@@ -451,6 +557,7 @@ export function CreateMasterProductModal({
                     value={field.value || ""}
                     onChange={(val) => {
                       setValue("productCategoryId", val, { shouldValidate: true });
+                      setValue("subCategoryId", "");
                     }}
                     disabled={!categoryIdVal}
                     error={fieldState.error?.message}
@@ -498,15 +605,22 @@ export function CreateMasterProductModal({
                       defaultImages={Array.isArray(field.value) ? (field.value as string[]) : []}
                       primaryImage={primaryImage}
                       editable={true}
+                      multiple={true}
                       maxImages={10}
-                      maxSize={2}
+                      maxSize={10}
                       onUpload={(urls) => {
                         setValue("images", urls, { shouldValidate: true });
+                        if (!primaryImage && urls.length > 0) {
+                          setPrimaryImage(urls[0]);
+                        }
                       }}
                       onDelete={(url) => {
                         const current = Array.isArray(field.value) ? (field.value as string[]) : [];
                         const next = current.filter((u) => u !== url);
                         setValue("images", next, { shouldValidate: true });
+                        if (primaryImage === url) {
+                          setPrimaryImage(next[0] || "");
+                        }
                       }}
                       onReorder={(urls) => {
                         setValue("images", urls, { shouldValidate: true });

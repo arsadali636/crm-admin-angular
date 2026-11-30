@@ -9,7 +9,7 @@ import {
   GripVertical,
   AlertCircle,
   Loader2,
-  Edit2
+  Edit2,
 } from "lucide-react";
 import { getCompleteUrlV1 } from "../utils";
 
@@ -22,6 +22,12 @@ interface GalleryItem {
   errorMsg?: string;
   name: string;
   size: number;
+}
+
+interface UploadTask {
+  id: string;
+  file: File;
+  retriesLeft: number;
 }
 
 interface ProductGalleryUploaderProps {
@@ -38,7 +44,78 @@ interface ProductGalleryUploaderProps {
   onPrimaryChange?: (url: string) => void;
 }
 
-// XHR upload function to handle progress tracking
+// Compress or resize image if over 2MB to ensure AWS API Gateway payload limit is never hit
+const compressImageIfNeeded = async (file: File): Promise<File> => {
+  if (
+    !file.type.startsWith("image/") ||
+    file.type.includes("gif") ||
+    file.type.includes("svg")
+  ) {
+    return file;
+  }
+  if (file.size <= 2 * 1024 * 1024) {
+    return file;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const reader = new FileReader();
+
+    reader.onload = (e) => {
+      img.onload = () => {
+        try {
+          const maxDim = 1920;
+          let width = img.width;
+          let height = img.height;
+
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            return resolve(file);
+          }
+
+          ctx.drawImage(img, 0, 0, width, height);
+          canvas.toBlob(
+            (blob) => {
+              if (blob && blob.size < file.size) {
+                const optimizedFile = new File(
+                  [blob],
+                  file.name.replace(/\.[^/.]+$/, ".jpg"),
+                  { type: "image/jpeg" }
+                );
+                resolve(optimizedFile);
+              } else {
+                resolve(file);
+              }
+            },
+            "image/jpeg",
+            0.85
+          );
+        } catch (_) {
+          resolve(file);
+        }
+      };
+      img.onerror = () => resolve(file);
+      img.src = e.target?.result as string;
+    };
+    reader.onerror = () => resolve(file);
+    reader.readAsDataURL(file);
+  });
+};
+
+// XHR upload function to handle individual progress tracking
 const uploadFileWithProgress = (
   file: File,
   onProgress: (percent: number) => void,
@@ -61,22 +138,41 @@ const uploadFileWithProgress = (
     if (xhr.status >= 200 && xhr.status < 300) {
       try {
         const res = JSON.parse(xhr.responseText);
-        if (res.data?.[0] === "ERROR_IMAGE_URL") {
-          onError("Image upload failed");
+        const uploadedUrl = Array.isArray(res.data)
+          ? res.data[0]
+          : typeof res.data === "string"
+          ? res.data
+          : res.url || null;
+
+        if (
+          uploadedUrl &&
+          typeof uploadedUrl === "string" &&
+          uploadedUrl !== "ERROR_IMAGE_URL" &&
+          (uploadedUrl.startsWith("http://") || uploadedUrl.startsWith("https://"))
+        ) {
+          onSuccess(uploadedUrl);
         } else {
-          onSuccess(res.data?.[0]);
+          onError(res?.message || res?.error || "Image upload failed");
         }
       } catch (_) {
-        onError("Upload failed: Invalid response");
+        onError("Upload failed: Invalid response from server");
       }
+    } else if (xhr.status === 413) {
+      onError("Image file is too large for the server");
     } else {
       onError(`Upload failed (Status: ${xhr.status})`);
     }
   };
 
   xhr.onerror = () => {
-    onError("Network error occurred");
+    onError("Network error during upload");
   };
+
+  xhr.ontimeout = () => {
+    onError("Upload request timed out");
+  };
+
+  xhr.timeout = 30000;
 
   const userStorage = localStorage.getItem("user");
   xhr.open("POST", uploadUrl);
@@ -93,8 +189,8 @@ const uploadFileWithProgress = (
 
 export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
   maxImages = 10,
-  maxSize = 2,
-  acceptedFormats = ["image/jpeg", "image/png", "image/webp"],
+  maxSize = 10,
+  acceptedFormats = ["image/jpeg", "image/png", "image/webp", "image/jpg", "image/gif"],
   multiple = true,
   defaultImages = [],
   primaryImage = "",
@@ -104,41 +200,175 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
   onReorder,
   onPrimaryChange,
 }) => {
-  const [items, setItems] = useState<GalleryItem[]>([]);
+  const [items, setItems] = useState<GalleryItem[]>(() => {
+    return (defaultImages || []).map((url, idx) => ({
+      id: `init-${idx}-${url}`,
+      url,
+      status: "success",
+      progress: 100,
+      name: url.split("/").pop() || `Product Image ${idx + 1}`,
+      size: 0,
+    }));
+  });
+
   const [isDragActive, setIsDragActive] = useState(false);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [replaceIndex, setReplaceIndex] = useState<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
+  const lastEmittedUrlsRef = useRef<string>("");
+  const itemsRef = useRef<GalleryItem[]>(items);
+  const uploadQueueRef = useRef<UploadTask[]>([]);
+  const isProcessingQueueRef = useRef<boolean>(false);
 
-  // Sync prop defaultImages with local state
   useEffect(() => {
-    if (defaultImages && defaultImages.length > 0) {
-      setItems((prev) => {
-        const synced = defaultImages.map((url, idx) => {
-          const existing = prev.find((item) => item.url === url);
-          if (existing) return existing;
-          return {
-            id: `default-${idx}-${url}`,
-            url,
-            status: "success" as const,
-            progress: 100,
-            name: url.split("/").pop() || `Product Image ${idx + 1}`,
-            size: 0,
-          };
-        });
+    itemsRef.current = items;
+  }, [items]);
 
-        // Retain uploading and failed items
-        const pending = prev.filter(
-          (item) => item.status === "uploading" || item.status === "error"
-        );
-        return [...synced, ...pending];
-      });
-    } else {
-      setItems((prev) => prev.filter((item) => item.status === "uploading"));
+  // Sequential queue processor with automatic retry
+  const processQueue = async () => {
+    if (isProcessingQueueRef.current) return;
+    isProcessingQueueRef.current = true;
+
+    try {
+      while (uploadQueueRef.current.length > 0) {
+        const task = uploadQueueRef.current.shift();
+        if (!task) break;
+
+        // Skip if item was removed by user while waiting in queue
+        if (!itemsRef.current.some((item) => item.id === task.id)) {
+          continue;
+        }
+
+        let success = false;
+        let lastErrorMsg = "Image upload failed";
+
+        for (let attempt = 0; attempt <= task.retriesLeft; attempt++) {
+          if (!itemsRef.current.some((item) => item.id === task.id)) {
+            break;
+          }
+
+          try {
+            const preparedFile = await compressImageIfNeeded(task.file);
+            const uploadedUrl = await new Promise<string>((resolve, reject) => {
+              uploadFileWithProgress(
+                preparedFile,
+                (percent) => {
+                  setItems((prev) => {
+                    const next = prev.map((i) =>
+                      i.id === task.id ? { ...i, progress: percent } : i
+                    );
+                    itemsRef.current = next;
+                    return next;
+                  });
+                },
+                (url) => resolve(url),
+                (err) => reject(new Error(err))
+              );
+            });
+
+            setItems((prev) => {
+              const next = prev.map((i) =>
+                i.id === task.id
+                  ? {
+                      ...i,
+                      status: "success" as const,
+                      url: uploadedUrl,
+                      progress: 100,
+                      errorMsg: undefined,
+                    }
+                  : i
+              );
+              itemsRef.current = next;
+              return next;
+            });
+
+            success = true;
+            break; // Succeeded! Break retry loop
+          } catch (err: any) {
+            lastErrorMsg = err?.message || "Upload failed";
+            if (attempt < task.retriesLeft) {
+              // Wait briefly before auto-retrying
+              await new Promise((r) => setTimeout(r, 400));
+            }
+          }
+        }
+
+        // If all retries failed, show error state on this item
+        if (!success && itemsRef.current.some((item) => item.id === task.id)) {
+          setItems((prev) => {
+            const next = prev.map((i) =>
+              i.id === task.id
+                ? {
+                    ...i,
+                    status: "error" as const,
+                    errorMsg: lastErrorMsg,
+                  }
+                : i
+            );
+            itemsRef.current = next;
+            return next;
+          });
+        }
+
+        // Brief delay between sequential requests to give AWS API Gateway breathing room
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    } finally {
+      isProcessingQueueRef.current = false;
     }
+  };
+
+  // Sync prop defaultImages ONLY when external changes happen (e.g., product selection/reset)
+  useEffect(() => {
+    const serialized = JSON.stringify(defaultImages || []);
+    // If incoming prop is identical to what this component just emitted, ignore to prevent clobbering!
+    if (lastEmittedUrlsRef.current === serialized) {
+      return;
+    }
+    lastEmittedUrlsRef.current = serialized;
+
+    setItems((prev) => {
+      // Retain in-progress uploads and error items
+      const activePending = prev.filter(
+        (item) => item.status === "uploading" || item.status === "error"
+      );
+
+      const fromProps: GalleryItem[] = (defaultImages || []).map((url, idx) => {
+        const existing = prev.find((item) => item.url === url);
+        if (existing) return existing;
+        return {
+          id: `ext-${idx}-${url}`,
+          url,
+          status: "success" as const,
+          progress: 100,
+          name: url.split("/").pop() || `Product Image ${idx + 1}`,
+          size: 0,
+        };
+      });
+
+      const merged = [...fromProps, ...activePending];
+      itemsRef.current = merged;
+      return merged;
+    });
   }, [defaultImages]);
+
+  // Synchronize successful URLs to parent without race conditions
+  const successUrls = items
+    .filter((item) => item.status === "success" && item.url)
+    .map((item) => item.url);
+  const successUrlsKey = JSON.stringify(successUrls);
+
+  useEffect(() => {
+    if (lastEmittedUrlsRef.current !== successUrlsKey) {
+      lastEmittedUrlsRef.current = successUrlsKey;
+      onUpload?.(successUrls);
+      if ((!primaryImage || !successUrls.includes(primaryImage)) && successUrls.length > 0) {
+        onPrimaryChange?.(successUrls[0]);
+      }
+    }
+  }, [successUrlsKey, onUpload, onPrimaryChange, primaryImage]);
 
   // Format image size
   const formatBytes = (bytes: number): string => {
@@ -152,107 +382,76 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
 
   // Check validation rules
   const validateFile = (file: File): string | null => {
-    if (!acceptedFormats.includes(file.type)) {
+    const isImage =
+      file.type.startsWith("image/") ||
+      acceptedFormats.includes(file.type) ||
+      /\.(jpe?g|png|webp|gif|bmp|svg)$/i.test(file.name);
+    if (!isImage) {
       return "Unsupported file format. Please upload JPG, PNG or WEBP.";
     }
     if (file.size > maxSize * 1024 * 1024) {
-      return `File size is too large. Max limit is ${maxSize}MB.`;
+      return `File size is too large (${(file.size / (1024 * 1024)).toFixed(1)}MB). Max limit is ${maxSize}MB.`;
     }
     return null;
   };
 
-  const uploadItem = (file: File, replaceIdx?: number) => {
-    const itemId = `upload-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-    const newItem: GalleryItem = {
-      id: itemId,
-      url: "",
-      file,
-      status: "uploading",
-      progress: 0,
-      name: file.name,
-      size: file.size,
-    };
+  // Handle files selection/dropping with support for multiple images
+  const handleFiles = (files: File[]) => {
+    if (!files || files.length === 0) return;
 
     setItems((prev) => {
-      const updated = [...prev];
-      if (replaceIdx !== undefined && replaceIdx >= 0 && replaceIdx < updated.length) {
-        updated[replaceIdx] = newItem;
-      } else {
-        updated.push(newItem);
+      const currentValidCount = prev.filter(
+        (i) => i.status === "success" || i.status === "uploading"
+      ).length;
+      const allowedCount = maxImages - currentValidCount;
+
+      if (allowedCount <= 0) {
+        alert(`Limit reached. Maximum ${maxImages} images allowed.`);
+        return prev;
       }
-      return updated;
-    });
 
-    const onProgress = (percent: number) => {
-      setItems((prev) =>
-        prev.map((item) => (item.id === itemId ? { ...item, progress: percent } : item))
-      );
-    };
+      const filesToUpload = files.slice(0, allowedCount);
+      const newItems: GalleryItem[] = [];
 
-    const onSuccess = (url: string) => {
-      setItems((prev) => {
-        const nextItems = prev.map((item) =>
-          item.id === itemId ? { ...item, status: "success" as const, url, progress: 100 } : item
-        );
+      filesToUpload.forEach((file, idx) => {
+        const error = validateFile(file);
+        const itemId = `upload-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 9)}`;
 
-        // Notify parent of successful URLs
-        const successUrls = nextItems
-          .filter((item) => item.status === "success")
-          .map((item) => item.url);
-        
-        onUpload?.(successUrls);
-
-        // Set as primary by default if none is set
-        if (!primaryImage && successUrls.length > 0) {
-          onPrimaryChange?.(successUrls[0]);
-        }
-
-        return nextItems;
-      });
-    };
-
-    const onError = (errorMsg: string) => {
-      setItems((prev) =>
-        prev.map((item) =>
-          item.id === itemId ? { ...item, status: "error" as const, errorMsg } : item
-        )
-      );
-    };
-
-    uploadFileWithProgress(file, onProgress, onSuccess, onError);
-  };
-
-  // Handle files selection/dropping
-  const handleFiles = (files: File[]) => {
-    const currentCount = items.filter((i) => i.status === "success" || i.status === "uploading").length;
-    const allowedCount = maxImages - currentCount;
-
-    if (allowedCount <= 0) {
-      alert(`Limit reached. Maximum ${maxImages} images allowed.`);
-      return;
-    }
-
-    const filesToUpload = files.slice(0, allowedCount);
-    filesToUpload.forEach((file) => {
-      const error = validateFile(file);
-      if (error) {
-        // Create an item in error state immediately
-        const errorItemId = `error-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-        setItems((prev) => [
-          ...prev,
-          {
-            id: errorItemId,
+        if (error) {
+          newItems.push({
+            id: itemId,
             url: "",
             status: "error",
             progress: 0,
             errorMsg: error,
             name: file.name,
             size: file.size,
-          },
-        ]);
-      } else {
-        uploadItem(file);
-      }
+            file,
+          });
+        } else {
+          newItems.push({
+            id: itemId,
+            url: "",
+            file,
+            status: "uploading",
+            progress: 0,
+            name: file.name,
+            size: file.size,
+          });
+          // Add to sequential queue with 2 automatic retries
+          uploadQueueRef.current.push({ id: itemId, file, retriesLeft: 2 });
+        }
+      });
+
+      const next = [...prev, ...newItems];
+      itemsRef.current = next;
+
+      // Start queue execution
+      setTimeout(() => {
+        processQueue();
+      }, 0);
+
+      return next;
     });
   };
 
@@ -291,29 +490,40 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
     };
     window.addEventListener("paste", handleWindowPaste);
     return () => window.removeEventListener("paste", handleWindowPaste);
-  }, [items]);
+  }, []);
 
   // Remove/Delete image
   const handleDelete = (id: string, url: string) => {
+    uploadQueueRef.current = uploadQueueRef.current.filter((task) => task.id !== id);
     setItems((prev) => {
-      const nextItems = prev.filter((item) => item.id !== id);
-      if (url) {
-        onDelete?.(url);
-        // If the primary image was deleted, assign the next available one
-        if (primaryImage === url) {
-          const firstLeft = nextItems.find((item) => item.status === "success");
-          onPrimaryChange?.(firstLeft ? firstLeft.url : "");
-        }
-      }
-      return nextItems;
+      const next = prev.filter((item) => item.id !== id);
+      itemsRef.current = next;
+      return next;
     });
+    if (url) {
+      onDelete?.(url);
+    }
   };
 
   // Retry failed upload
   const handleRetry = (item: GalleryItem) => {
     if (item.file) {
-      setItems((prev) => prev.filter((i) => i.id !== item.id));
-      uploadItem(item.file);
+      setItems((prev) => {
+        const next = prev.map((i) =>
+          i.id === item.id
+            ? {
+                ...i,
+                status: "uploading" as const,
+                progress: 0,
+                errorMsg: undefined,
+              }
+            : i
+        );
+        itemsRef.current = next;
+        return next;
+      });
+      uploadQueueRef.current.push({ id: item.id, file: item.file, retriesLeft: 2 });
+      processQueue();
     }
   };
 
@@ -331,7 +541,26 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
       if (error) {
         alert(error);
       } else {
-        uploadItem(file, replaceIndex);
+        const itemId = `upload-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+        const newItem: GalleryItem = {
+          id: itemId,
+          url: "",
+          file,
+          status: "uploading",
+          progress: 0,
+          name: file.name,
+          size: file.size,
+        };
+        setItems((prev) => {
+          const updated = [...prev];
+          if (replaceIndex >= 0 && replaceIndex < updated.length) {
+            updated[replaceIndex] = newItem;
+          }
+          itemsRef.current = updated;
+          return updated;
+        });
+        uploadQueueRef.current.push({ id: itemId, file, retriesLeft: 2 });
+        processQueue();
       }
     }
     setReplaceIndex(null);
@@ -348,23 +577,25 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
     e.preventDefault();
     if (draggedIndex === null || draggedIndex === index) return;
 
-    // Direct visual swapping
     setItems((prev) => {
       const updated = [...prev];
       const draggedItem = updated[draggedIndex];
       updated.splice(draggedIndex, 1);
       updated.splice(index, 0, draggedItem);
       setDraggedIndex(index);
+      itemsRef.current = updated;
       return updated;
     });
   };
 
   const onCardDragEnd = () => {
     setDraggedIndex(null);
-    const successUrls = items
-      .filter((item) => item.status === "success")
+    const success = items
+      .filter((item) => item.status === "success" && item.url)
       .map((item) => item.url);
-    onReorder?.(successUrls);
+    lastEmittedUrlsRef.current = JSON.stringify(success);
+    onReorder?.(success);
+    onUpload?.(success);
   };
 
   return (
@@ -408,13 +639,17 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
 
                 {/* Primary Image Star Badge */}
                 {isPrimary && (
-                  <div className={`absolute top-2.5 z-10 p-1.5 rounded-full bg-blue-600 text-white shadow transition-all duration-200 ${editable && item.status === "success" ? "right-9" : "right-2.5"}`}>
+                  <div
+                    className={`absolute top-2.5 z-10 p-1.5 rounded-full bg-blue-600 text-white shadow transition-all duration-200 ${
+                      editable && item.status === "success" ? "right-9" : "right-2.5"
+                    }`}
+                  >
                     <Star size={10} fill="currentColor" />
                   </div>
                 )}
 
                 {/* Close/Cancel Button */}
-                {editable && item.status === "success" && (
+                {editable && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -499,10 +734,12 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
                       <div className="w-full bg-slate-800/80 rounded-full h-1.5 overflow-hidden">
                         <div
                           className="bg-blue-500 h-1.5 transition-all duration-300"
-                          style={{ width: `${item.progress}%` }}
+                          style={{ width: `${Math.max(item.progress, 15)}%` }}
                         />
                       </div>
-                      <span className="text-[10px] font-bold">{item.progress}%</span>
+                      <span className="text-[10px] font-bold">
+                        {item.progress > 0 ? `${item.progress}%` : "Uploading..."}
+                      </span>
                     </div>
                   )}
 
@@ -537,7 +774,9 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
 
                 {/* Footer details (Name & Size) */}
                 <div className="p-2 border-t border-slate-100 bg-white select-none">
-                  <p className="text-[9px] font-semibold text-slate-700 truncate">{item.name}</p>
+                  <p className="text-[9px] font-semibold text-slate-700 truncate">
+                    {item.name}
+                  </p>
                   <p className="text-[8px] font-medium text-slate-400 mt-0.5">
                     {item.size > 0 ? formatBytes(item.size) : "Cloud Image"}
                   </p>
@@ -546,7 +785,7 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
             );
           })}
 
-          {/* Plus Add More Button card in grid (if has items and not reached limit) */}
+          {/* Plus Add More Button card in grid */}
           {editable && items.length > 0 && items.length < maxImages && (
             <motion.div
               layout
@@ -596,10 +835,10 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
       <input
         ref={fileInputRef}
         type="file"
-        accept={acceptedFormats.join(",")}
+        accept="image/*,.jpg,.jpeg,.png,.webp"
         multiple={multiple}
         onChange={(e) => {
-          if (e.target.files) {
+          if (e.target.files && e.target.files.length > 0) {
             handleFiles(Array.from(e.target.files));
           }
           if (fileInputRef.current) fileInputRef.current.value = "";
@@ -610,7 +849,7 @@ export const ProductGalleryUploader: React.FC<ProductGalleryUploaderProps> = ({
       <input
         ref={replaceInputRef}
         type="file"
-        accept={acceptedFormats.join(",")}
+        accept="image/*,.jpg,.jpeg,.png,.webp"
         onChange={handleReplaceFile}
         className="hidden"
       />

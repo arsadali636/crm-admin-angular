@@ -48,6 +48,19 @@ class ApiService {
     });
   }
 
+  async patch(
+    url: string,
+    body?: Record<string, any> | FormData,
+    headers?: Record<string, any>
+  ) {
+    const isFormData = body instanceof FormData;
+    return fetch(url, {
+      method: "PATCH",
+      body: isFormData ? body : JSON.stringify(body),
+      headers: { ...this.getHeaders(isFormData), ...(headers || {}) },
+    });
+  }
+
   async delete(
     url: string,
     headers?: Record<string, any>

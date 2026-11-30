@@ -29,7 +29,7 @@ const requestTypeOptions = [
 
 const PRODUCT_UNITS = [
   "Kg",
-  "Gram",
+  "gm",
   "Mg",
   "Litre",
   "ML",
