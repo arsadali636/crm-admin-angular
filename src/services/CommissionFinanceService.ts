@@ -287,19 +287,6 @@ export class CommissionFinanceService {
     filter: DateRangeFilter = {}
   ): Promise<{ data: FinanceOverviewKPIs; backendSupported: boolean }> {
     const dateParams = buildDateParams(filter);
-    const empty: FinanceOverviewKPIs = {
-      totalCalculatedCommission: null,
-      totalCollectedCommission: null,
-      collectionPending: null,
-      promoterCommission: null,
-      connectorCommission: null,
-      platformCommission: null,
-      commissionReleasedToWallet: null,
-      totalWithdrawn: null,
-      pendingWithdrawals: null,
-      activePromoters: null,
-      activeConnectors: null,
-    };
 
     try {
       const url = getCompleteUrlV1("commission/finance-overview", dateParams as any);
@@ -380,13 +367,6 @@ export class CommissionFinanceService {
     filter: DateRangeFilter = {}
   ): Promise<{ data: FinanceOverviewCharts; backendSupported: boolean }> {
     const dateParams = buildDateParams(filter);
-    const empty: FinanceOverviewCharts = {
-      commissionGenerationTrend: [],
-      commissionCollectionTrend: [],
-      roleDistribution: [],
-      promoterVsConnector: [],
-      topSellersByCommission: [],
-    };
 
     try {
       const url = getCompleteUrlV1("commission/finance-charts", dateParams as any);
@@ -964,14 +944,6 @@ export class CommissionFinanceService {
     filter: DateRangeFilter = {}
   ): Promise<{ data: PlatformCommissionSummary; backendSupported: boolean }> {
     const dateParams = buildDateParams(filter);
-    const empty: PlatformCommissionSummary = {
-      totalCalculated: null,
-      totalCollected: null,
-      releasedRecognised: null,
-      pendingAmount: null,
-      reversedAdjusted: null,
-      sellerContribution: [],
-    };
 
     try {
       const url = getCompleteUrlV1("commission/platform-summary", dateParams as any);

@@ -10,7 +10,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import Breadcrumb from "../components/Breadcrumb";
 import {
   CommissionFinanceService,
-  PromoterEarningsDetail,
+  type PromoterEarningsDetail as PromoterEarningsDetailData,
 } from "../services/CommissionFinanceService";
 import { formatIndianCurrency } from "../utils/utils";
 import { formatDateTime } from "../utils/formatters";
@@ -45,7 +45,7 @@ const StatusPill: React.FC<{ status: string }> = ({ status }) => {
 export const PromoterEarningsDetail: React.FC = () => {
   const { promoterId } = useParams<{ promoterId: string }>();
   const navigate = useNavigate();
-  const [data, setData] = useState<PromoterEarningsDetail | null>(null);
+  const [data, setData] = useState<PromoterEarningsDetailData | null>(null);
   const [loading, setLoading] = useState(true);
   const [partialData, setPartialData] = useState(false);
   const [activeTab, setActiveTab] = useState<"orders" | "sellers" | "wallet" | "withdrawals">("orders");

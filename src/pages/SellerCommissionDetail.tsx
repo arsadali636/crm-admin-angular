@@ -10,19 +10,14 @@ import { useParams, useNavigate } from "react-router-dom";
 import Breadcrumb from "../components/Breadcrumb";
 import {
   CommissionFinanceService,
-  SellerCommissionDetail,
+  type SellerCommissionDetail as SellerCommissionDetailData,
 } from "../services/CommissionFinanceService";
 import { formatIndianCurrency } from "../utils/utils";
-import { formatDateTime, formatCurrency } from "../utils/formatters";
+import { formatDateTime } from "../utils/formatters";
 import {
   ArrowLeft,
   RefreshCw,
   TrendingUp,
-  CheckCircle2,
-  Clock,
-  Users,
-  Percent,
-  Wallet,
   Info,
 } from "lucide-react";
 
@@ -55,7 +50,7 @@ const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
 export const SellerCommissionDetail: React.FC = () => {
   const { sellerId } = useParams<{ sellerId: string }>();
   const navigate = useNavigate();
-  const [data, setData] = useState<SellerCommissionDetail | null>(null);
+  const [data, setData] = useState<SellerCommissionDetailData | null>(null);
   const [loading, setLoading] = useState(true);
   const [partialData, setPartialData] = useState(false);
   const [activeTab, setActiveTab] = useState<"orders" | "transactions">("orders");
